@@ -10,6 +10,7 @@ const { publicLimit } = require("./common/middlewares/rateLimit.middleware");
 const morganMiddleware = require("./common/middlewares/requestLogger.middleware");
 const ErrorHandler = require("./common/middlewares/errorHandeling");
 
+const authRoutes = require("./modules/auth/auth.routes");
 const showRoutes = require("./modules/show/show.routes");
 const seatRoutes = require("./modules/seat/seat.routes");
 const bookingRoutes = require("./modules/booking/booking.route");
@@ -19,7 +20,14 @@ const app = express();
 
 app.set("trust proxy", 1);
 
-app.use(express.json());
+// Capture raw body buffer so Razorpay webhook HMAC verification matches exact bytes
+app.use(
+  express.json({
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 
 app.use(morganMiddleware);
 
@@ -35,6 +43,7 @@ app.get("/health", (req, resp) => {
 });
 
 // Feature routes
+app.use("/api/auth", authRoutes);
 app.use("/api", showRoutes);
 app.use("/api/seats", seatRoutes);
 app.use("/api/bookings", bookingRoutes);

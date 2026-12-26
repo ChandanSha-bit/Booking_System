@@ -38,17 +38,20 @@ Booking-System-main/
 
 ## 🔌 API Routes
 
-| Method | Endpoint | Description |
-| :--- | :--- | :--- |
-| `GET` | `/health` | Health check |
-| `GET` | `/api-docs` | Swagger UI documentation |
-| `GET` | `/api/shows` | List shows (filter + paginate + Redis cache) |
-| `POST` | `/api/shows` | Create a show |
-| `GET` | `/api/seats/:showId` | Get available seats (Redis cache) |
-| `POST` | `/api/seats/:showId/lock` | Lock seats for 5 minutes (Redis `SET NX EX` + rollback) |
-| `POST` | `/api/bookings/:showId` | Confirm booking (MongoDB transaction) |
-| `POST` | `/api/payments/create-order/:bookingId` | Create Razorpay order (rate-limited + idempotent) |
-| `POST` | `/api/payments/verify-payment/:bookingId` | Verify Razorpay signature (timing-safe HMAC-SHA256) |
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | No | Health check |
+| `GET` | `/api-docs` | No | Swagger UI documentation |
+| `POST` | `/api/auth/signup` | No | Register a new user (scrypt hash + JWT) |
+| `POST` | `/api/auth/login` | No | Login and receive JWT token (rate-limited) |
+| `GET` | `/api/shows` | No | List shows (filter + paginate + Redis cache) |
+| `POST` | `/api/shows` | JWT | Create a show |
+| `GET` | `/api/seats/:showId` | No | Get available seats (Redis cache) |
+| `POST` | `/api/seats/:showId/lock` | JWT | Lock seats for 5 minutes (Redis `SET NX EX` + rollback) |
+| `POST` | `/api/bookings/:showId` | JWT | Confirm booking (MongoDB transaction) |
+| `POST` | `/api/payments/create-order/:bookingId` | JWT | Create Razorpay order (rate-limited + idempotent) |
+| `POST` | `/api/payments/verify-payment/:bookingId` | JWT | Verify Razorpay signature (timing-safe HMAC-SHA256) |
+| `POST` | `/api/payments/webhook` | HMAC | Razorpay webhook (`payment.captured` / `payment.failed`) |
 
 ## 🧪 Running the Project
 
@@ -73,6 +76,7 @@ REDIS_PORT=6379
 JWT_SECRET=your_jwt_secret
 RZP_KEY_ID=your_razorpay_key_id
 RZP_KEY_SECRET=your_razorpay_key_secret
+RZP_WEBHOOK_SECRET=your_razorpay_webhook_secret
 ENABLE_EMBEDDED_WORKER=true
 ```
 3. Run the server (and optionally a separate worker):
@@ -80,7 +84,14 @@ ENABLE_EMBEDDED_WORKER=true
 npm start        # production
 npm run dev      # watch mode
 npm run worker   # run BullMQ worker separately (set ENABLE_EMBEDDED_WORKER=false)
+npm test         # run unit tests (Node built-in test runner)
 ```
+
+### Load Testing (100 Concurrent Users → 0 Double Bookings)
+```bash
+k6 run -e BASE_URL=http://localhost:5000 -e SHOW_ID=<showId> -e SEAT=A1 -e JWT_TOKEN=<token> load-tests/concurrent-booking.js
+```
+The test asserts **exactly 1 user gets `200 OK` and 99 users get `409 Conflict`**.
 
 ## 📄 Documentation
 

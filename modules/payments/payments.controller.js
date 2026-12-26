@@ -3,6 +3,7 @@ const AppError = require("../../common/utils/global.error");
 const {
   createOrderService,
   verifyPaymentService,
+  handleWebhookService,
 } = require("./payments.service");
 
 const createOrder = asyncWrapper(async (req, resp, next) => {
@@ -42,4 +43,14 @@ const verifyOrder = asyncWrapper(async (req, resp, next) => {
   });
 });
 
-module.exports = { createOrder, verifyOrder };
+const webhookHandler = asyncWrapper(async (req, resp) => {
+  const signature = req.headers["x-razorpay-signature"];
+  const result = await handleWebhookService(req.rawBody, signature, req.body);
+
+  return resp.status(200).json({
+    success: true,
+    data: result,
+  });
+});
+
+module.exports = { createOrder, verifyOrder, webhookHandler };

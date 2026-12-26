@@ -159,3 +159,117 @@ exports.verifyPaymentService = async (
 
   return payment;
 };
+
+exports.handleWebhookService = async (rawBody, signature, payload) => {
+  const webhookSecret = process.env.RZP_WEBHOOK_SECRET;
+  if (!webhookSecret) {
+    throw new AppError("Webhook secret is not configured", 500);
+  }
+
+  if (!signature || !rawBody) {
+    throw new AppError("Missing webhook signature or body", 400);
+  }
+
+  const expectedSignature = crypto
+    .createHmac("sha256", webhookSecret)
+    .update(rawBody)
+    .digest("hex");
+
+  const expectedBuf = Buffer.from(expectedSignature, "utf8");
+  const receivedBuf = Buffer.from(String(signature), "utf8");
+  const isValid =
+    expectedBuf.length === receivedBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, receivedBuf);
+
+  if (!isValid) {
+    throw new AppError("Invalid webhook signature", 400);
+  }
+
+  const event = payload?.event;
+  const paymentEntity = payload?.payload?.payment?.entity;
+  const orderId = paymentEntity?.order_id;
+  const paymentId = paymentEntity?.id;
+
+  if (!orderId) {
+    return { ignored: true, reason: "No order_id in payload" };
+  }
+
+  const payment = await Payment.findOne({ razorpay_order_id: orderId });
+  if (!payment) {
+    return { ignored: true, reason: "Payment record not found" };
+  }
+
+  if (event === "payment.captured") {
+    // Idempotency: if already marked SUCCESS, do not enqueue duplicate confirmation job
+    if (payment.paymentStatus === "SUCCESS") {
+      return { processed: true, status: "ALREADY_SUCCESS" };
+    }
+
+    await Payment.findOneAndUpdate(
+      { _id: payment._id },
+      {
+        $set: {
+          paymentStatus: "SUCCESS",
+          razorpay_payment_id: paymentId,
+        },
+      }
+    );
+
+    await bookingQueue.add(
+      "confirm-booking",
+      { bookingId: payment.bookingId.toString() },
+      {
+        attempts: 3,
+        backoff: { type: "exponential", delay: 2000 },
+        removeOnComplete: true,
+        removeOnFail: false,
+      }
+    );
+
+    return { processed: true, status: "SUCCESS" };
+  }
+
+  if (event === "payment.failed") {
+    if (payment.paymentStatus === "SUCCESS") {
+      return { ignored: true, reason: "Payment already succeeded" };
+    }
+
+    await Payment.findOneAndUpdate(
+      { _id: payment._id },
+      {
+        $set: {
+          paymentStatus: "FAILED",
+          razorpay_payment_id: paymentId,
+        },
+      }
+    );
+
+    const booking = await Booking.findById(payment.bookingId);
+    if (booking && booking.bookingStatus !== "CONFIRMED") {
+      booking.bookingStatus = "FAILED";
+      await Seat.updateMany(
+        { showId: booking.showId, seatNumber: { $in: booking.seats } },
+        {
+          $set: {
+            isBooked: false,
+            isLocked: false,
+            lockedBy: null,
+            lockExpiresAt: null,
+          },
+        }
+      );
+      await booking.save();
+
+      await Promise.all(
+        booking.seats.map((seat) =>
+          releaseLock(seatLockKey(booking.showId, seat))
+        )
+      );
+      await redisClient.del(availableSeatsKey(booking.showId));
+    }
+
+    return { processed: true, status: "FAILED" };
+  }
+
+  return { ignored: true, event };
+};
